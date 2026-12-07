@@ -27,7 +27,7 @@ jobs:
           # Mindkét macOS build natív runneren fut (a PyMuPDF/PySide6 natív kerekeit
           # nem lehet keresztfordítani): Apple Silicon és Intel.
           - name: macos-arm64 # .dmg
-            os: macos-14
+            os: macos-15
           - name: macos-x64 # .dmg
             os: macos-15-intel
     runs-on: ${{ matrix.os }}
