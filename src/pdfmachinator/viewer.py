@@ -1,6 +1,6 @@
 import pymupdf
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal
-from PySide6.QtGui import QImage, QPen, QPixmap
+from PySide6.QtGui import QColor, QImage, QPen, QPixmap
 from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView
 
 from .i18n import tr
@@ -22,6 +22,7 @@ class Viewer(QGraphicsView):
         self.page = None
         self._start = None
         self._rubber = None
+        self._mark = None
         self.setFrameShape(QFrame.Shape.NoFrame)
         t = self.scene().addText(tr("Nyiss meg egy PDF-et\n(Ctrl+O), vagy húzd ide a fájlt"))
         t.setDefaultTextColor(Qt.GlobalColor.gray)
@@ -39,9 +40,18 @@ class Viewer(QGraphicsView):
         pix = self.page.get_pixmap(matrix=pymupdf.Matrix(self.zoom, self.zoom), alpha=False, annots=True)
         img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
         self.scene().clear()
-        self._rubber = None
+        self._rubber = self._mark = None
         self.scene().addPixmap(QPixmap.fromImage(img))
         self.scene().setSceneRect(QRectF(0, 0, pix.width, pix.height))
+
+    def mark(self, rect):
+        """Keretet rajzol a PDF-téglalap köré és a nézet közepére görgeti."""
+        if self._mark is not None:
+            self.scene().removeItem(self._mark)
+        r = rect * self.page.rotation_matrix * pymupdf.Matrix(self.zoom, self.zoom)
+        box = QRectF(r.x0, r.y0, r.width, r.height).adjusted(-4, -4, 4, 4)
+        self._mark = self.scene().addRect(box, QPen(QColor("#1f6feb"), 3))
+        self.centerOn(box.center())
 
     def set_zoom(self, z):
         self.zoom = max(0.3, min(6.0, z))

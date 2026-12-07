@@ -1,12 +1,13 @@
 [project]
 name = "pdfmachinator"
-version = "1.0.0"
+version = "1.1.0"
 license = { text = "AGPL-3.0-or-later" }
 readme = "README.md"
 urls = { Repository = "https://github.com/dacrhu/pdf-machinator" }
 description = "Kisfunkciós PDF-korrektor (annotációk, a tördelés érintetlen marad)"
 requires-python = ">=3.10"
-dependencies = ["pymupdf", "PySide6"]
+# a PyMuPDF 2.x nehéz függőségeket húz be (numpy, onnxruntime)
+dependencies = ["pymupdf>=1.24,<2", "PySide6"]
 
 [project.optional-dependencies]
 test = ["pytest"]

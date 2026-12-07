@@ -13,6 +13,7 @@ from . import icons
 from .document import Document, SaveError
 from . import LICENSE, REPO_URL, __version__, i18n
 from .i18n import tr
+from .sidebar import CommentsPanel
 from .viewer import Viewer
 
 TOOLS = {  # név: (felirat, alapszín, húzásos?, alakzat, gyorsgomb, súgó)
@@ -104,7 +105,7 @@ class MainWindow(QMainWindow):
     def __init__(self, path=None):
         super().__init__()
         self.setWindowTitle("PDF Machinator")
-        self.resize(1000, 900)
+        self.resize(1250, 900)
         self.doc = None
         self.pno = 0
         self.tool = "select"
@@ -119,6 +120,11 @@ class MainWindow(QMainWindow):
         self.viewer.zoom_changed.connect(self._zoom_changed)
         self.color_tool = "text"  # a Szín gomb melyik eszközé (Kijelölésnél: az utolsó rajzoló eszközé)
         self._icon_cache = {}
+        self.panel = CommentsPanel(self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.panel)
+        self.panel.setVisible(i18n.settings().value("comments_panel", True, type=bool))
+        self.panel.selected.connect(self.goto_comment)
+        self.panel.activated.connect(self.edit_comment)
         self._build_actions()
         self._build_menus()
         self._build_toolbar()
@@ -163,6 +169,11 @@ class MainWindow(QMainWindow):
         self.a_bg = self._mk(tr("Háttér…"), self.pick_bg, tip=tr("Beírt szöveg háttere és áttetszősége"))
         self.a_nobg = self._mk(tr("Nincs háttér"), self.clear_bg)
         self.a_about = self._mk(tr("Névjegy"), self.about)
+        self.a_panel = self.panel.toggleViewAction()
+        self.a_panel.setShortcut("F9")
+        self.a_panel.setToolTip(tr("Megjegyzések oldalsávja") + " (F9)")
+        self.a_panel.setIconVisibleInMenu(False)
+        self._icons.append((self.a_panel, "comments"))
         self.tool_actions = {}
         grp = QActionGroup(self)
         for key, (label, _c, _d, _s, sc, hint) in TOOLS.items():
@@ -188,6 +199,8 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_zin, self.a_zout, self.a_fit])
         m.addSeparator()
         m.addActions([self.a_prev, self.a_next])
+        m.addSeparator()
+        m.addAction(self.a_panel)
         m = mb.addMenu(tr("&Súgó"))
         m.addAction(self.a_about)
         # A menücím szándékosan minden nyelven angol, hogy rosszul beállított OS mellett is megtalálható legyen
@@ -240,6 +253,8 @@ class MainWindow(QMainWindow):
         self.zoom_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tb.addWidget(self.zoom_label)
         tb.addActions([self.a_zin, self.a_fit])
+        tb.addSeparator()
+        tb.addAction(self.a_panel)
 
     def _spin_page(self, v):
         if self.doc and v - 1 != self.pno:
@@ -340,16 +355,12 @@ class MainWindow(QMainWindow):
         self.show_page()
         self.viewer.fit_width()
         self.update_enabled()
+        self.update_panel()
 
     def save(self):
         if not self.doc:
             return
-        try:
-            self.doc.save()
-        except SaveError as e:
-            QMessageBox.critical(self, tr("Mentési hiba"), str(e))
-            return
-        self.update_title()
+        self._save_to(None)
 
     def save_as(self):
         if not self.doc:
@@ -359,16 +370,19 @@ class MainWindow(QMainWindow):
             return
         if not p.lower().endswith(".pdf"):
             p += ".pdf"
+        self._save_to(p)
+
+    def _save_to(self, path):
         try:
-            self.doc.save(p)
+            self.doc.save(path)
         except SaveError as e:
             QMessageBox.critical(self, tr("Mentési hiba"), str(e))
-            return
-        self.update_title()
+        self.show_page()
 
     def undo(self):
         if self.doc and self.doc.undo():
             self.show_page()
+            self.update_panel()
 
     def confirm_discard(self):
         if not self.doc or not self.doc.dirty:
@@ -381,7 +395,11 @@ class MainWindow(QMainWindow):
         return r == QMessageBox.StandardButton.Discard
 
     def closeEvent(self, e):
-        e.accept() if self.confirm_discard() else e.ignore()
+        if not self.confirm_discard():
+            e.ignore()
+            return
+        i18n.settings().setValue("comments_panel", not self.panel.isHidden())
+        e.accept()
 
     # ---- nézet
     def show_page(self):
@@ -434,6 +452,25 @@ class MainWindow(QMainWindow):
     def refresh(self):
         self.viewer.render_page()
         self.update_title()
+        self.update_panel()
+
+    # ---- megjegyzések oldalsávja
+    def update_panel(self):
+        self.panel.set_comments(self.doc.comments())
+
+    def goto_comment(self, pno, xref):
+        if pno != self.pno:
+            self.pno = pno
+            self.show_page()
+        a = self.doc.annot(pno, xref)
+        if a is not None:
+            self.viewer.mark(a.rect)
+
+    def edit_comment(self, pno, xref):
+        self.goto_comment(pno, xref)
+        a = self.doc.annot(pno, xref)
+        if a is not None:
+            self.open_annot(a)
 
     def on_click(self, pt):
         if not self.doc:
@@ -450,42 +487,61 @@ class MainWindow(QMainWindow):
                 self.refresh()
         elif self.tool == "select":
             a = self.doc.annot_at(self.pno, pt)
-            if a is None:
+            if a is not None:
+                self.open_annot(a)
+
+    def open_annot(self, a):
+        """Az aktuális oldal egy annotációjának megtekintése, szerkesztése, törlése."""
+        if a.type[1] != "FreeText":
+            dlg = NoteDialog(self, a.info.get("content", ""), deletable=True)
+            if not dlg.exec():
                 return
-            if a.type[1] in ("Text", "Highlight", "Circle"):
-                dlg = NoteDialog(self, a.info.get("content", ""), deletable=True)
-                if dlg.exec():
-                    if dlg.deleted:
-                        self.doc.delete(self.pno, a)
-                    else:
-                        self.doc.set_note_text(a, dlg.edit.toPlainText())
-                    self.refresh()
-            elif a.type[1] == "FreeText":
-                box = QMessageBox(self)
-                box.setWindowTitle(tr("Beírt szöveg"))
-                box.setText(f"„{a.info.get('content', '')}”")
+            if dlg.deleted:
+                self.delete_annot(a)
+                return
+            self.doc.set_note_text(a, dlg.edit.toPlainText())
+        else:
+            box = QMessageBox(self)
+            box.setWindowTitle(tr("Beírt szöveg"))
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.setText(f"„{a.info.get('content', '')}”")
+            b_bg = b_clear = None
+            if self.doc.is_own_text(a):  # idegen szövegdobozt az átrajzolás átformázna
                 b_bg = box.addButton(tr("Háttér (szín, áttetszőség)…"), QMessageBox.ButtonRole.ActionRole)
                 b_clear = box.addButton(tr("Átlátszó háttér"), QMessageBox.ButtonRole.ActionRole)
-                b_del = box.addButton(tr("Törlés"), QMessageBox.ButtonRole.DestructiveRole)
-                box.addButton(tr("Mégse"), QMessageBox.ButtonRole.RejectRole)
-                box.exec()
-                c = box.clickedButton()
-                if c is b_bg:
-                    r = choose_color(self, tr("Háttérszín és áttetszőség"), self.text_bg or (1, 1, 0),
-                                     alpha=self.doc.text_bg_alpha(a))
-                    if r is None:
-                        return
-                    self.doc.set_text_bg(a, *r)
-                elif c is b_clear:
-                    self.doc.set_text_bg(a, None)
-                elif c is b_del:
-                    self.doc.delete(self.pno, a)
-                else:
+            b_del = box.addButton(tr("Törlés"), QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(tr("Mégse"), QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            c = box.clickedButton()
+            if c is None:
+                return
+            if c is b_del:
+                self.delete_annot(a)
+                return
+            if c is b_bg:
+                r = choose_color(self, tr("Háttérszín és áttetszőség"), self.text_bg or (1, 1, 0),
+                                 alpha=self.doc.text_bg_alpha(a))
+                if r is None:
                     return
-                self.refresh()
-            elif QMessageBox.question(self, tr("Törlés"), tr("Törlöd ezt: {t}?", t=a.type[1])) == QMessageBox.StandardButton.Yes:
-                self.doc.delete(self.pno, a)
-                self.refresh()
+                self.doc.set_text_bg(a, *r)
+            elif c is b_clear:
+                self.doc.set_text_bg(a, None)
+            else:
+                return
+        self.refresh()
+
+    def delete_annot(self, a):
+        """A fájlban már meglévő megjegyzés (vagy válaszokkal bíró) csak megerősítéssel törlődik."""
+        replies = self.doc.reply_count(self.pno, a.xref)
+        if replies or not self.doc.is_unsaved_addition(a):
+            msg = tr("Biztosan törlöd ezt a meglévő megjegyzést? Nem vonható vissza.")
+            if replies:
+                msg += "\n" + tr("A rá adott válaszok is törlődnek: {n} db.", n=replies)
+            no = QMessageBox.StandardButton.No
+            if QMessageBox.question(self, tr("Törlés"), msg, QMessageBox.StandardButton.Yes | no, no) != QMessageBox.StandardButton.Yes:
+                return
+        self.doc.delete(self.pno, a)
+        self.refresh()
 
     def on_drag(self, rect):
         if not self.doc:

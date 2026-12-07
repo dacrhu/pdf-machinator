@@ -17,6 +17,8 @@ byte-for-byte identical, which is what typesetters need.
 - **Notes** (sticky-note icon): click to read, edit or delete
 - **Highlighter**, with an optional comment on each highlight
 - **Circle / ellipse** (hold <kbd>Shift</kbd> for a perfect circle), with optional comments
+- **Comments sidebar** (<kbd>F9</kbd>) listing every comment and mark, including those already in the file,
+  with author and replies; click to jump, double-click to open
 - Save and Save As, undo, zoom, fit width, page navigation
 - Colour picker with favourites, eyedropper and opacity
 - UI in **English, German and Hungarian**; follows the OS language, switchable from the *Language* menu

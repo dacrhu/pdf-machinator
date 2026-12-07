@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import tempfile
+from dataclasses import dataclass
 
 import pymupdf
 
@@ -12,6 +13,22 @@ from .i18n import tr
 
 class SaveError(Exception):
     pass
+
+
+@dataclass
+class Comment:
+    """Egy annotáció adatai az oldalsávhoz."""
+    pno: int
+    xref: int
+    kind: str      # PDF-típusnév: Text, Highlight, StrikeOut, FreeText…
+    author: str
+    text: str      # a megjegyzés szövege
+    quoted: str    # a megjelölt szövegrész (filc, áthúzás, aláhúzás)
+    reply_to: int  # a megválaszolt annotáció xref-je, 0 = nem válasz
+    color: tuple | None = None  # a jelölés színe (0..1 RGB)
+
+
+MARKUP = ("Highlight", "Underline", "StrikeOut", "Squiggly")
 
 
 class Document:
@@ -113,19 +130,79 @@ class Document:
         a.update()
         return self._track(pno, a)
 
+    def comments(self):
+        """A dokumentum összes annotációja oldalsorrendben (a fájlban már meglévők is)."""
+        result = []
+        for pno in range(self.page_count):
+            page = self.page(pno)
+            words = None
+            found = []
+            for a in page.annots():
+                kind, quoted = a.type[1], ""
+                if kind in MARKUP and a.vertices:
+                    words = page.get_text("words") if words is None else words
+                    quoted = self._quoted(words, a.vertices)
+                info = a.info
+                colors = a.colors
+                color = colors.get("stroke") or colors.get("fill")
+                c = Comment(pno, a.xref, kind, info.get("title", ""), info.get("content", ""), quoted, a.irt_xref,
+                            tuple(color) if color and len(color) == 3 else None)
+                found.append((a.rect.y0, a.rect.x0, c))
+            result += [c for *_, c in sorted(found, key=lambda f: f[:2])]
+        return result
+
+    @staticmethod
+    def _quoted(words, vertices):
+        quads = [pymupdf.Quad(vertices[i:i + 4]).rect for i in range(0, len(vertices) - 3, 4)]
+        return " ".join(w[4] for w in words
+                        if any(q.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2)) for q in quads))
+
+    def annot(self, pno, xref):
+        return next((a for a in self.page(pno).annots() if a.xref == xref), None)
+
+    def reply_count(self, pno, xref):
+        """A válaszok (és azok válaszai) száma: törléskor ezek is elvesznek."""
+        parents = {a.xref: a.irt_xref for a in self.page(pno).annots()}
+        count = 0
+        for x in parents:
+            seen = set()
+            while parents.get(x) and x not in seen:
+                seen.add(x)
+                x = parents[x]
+                if x == xref:
+                    count += 1
+                    break
+        return count
+
+    def is_unsaved_addition(self, annot):
+        return any(x == annot.xref for _, x in self._undo)
+
+    def is_own_text(self, annot):
+        """Ezzel a programmal beírt szöveg-e (csak ennek a háttere módosítható biztonságosan)."""
+        return self.doc.xref_get_key(annot.xref, "MahiBgAlpha")[0] != "null"
+
     def annot_at(self, pno, point):
         for a in reversed(list(self.page(pno).annots())):
-            if a.rect.contains(point):
+            if not a.irt_xref and a.rect.contains(point):  # a válaszok az oldalsávon érhetők el
                 return a
         return None
 
     def set_note_text(self, annot, text):
+        """A meglévő szerzőt és tárgyat megtartja; a megjelenést nem rajzolja újra."""
+        info = annot.info
+        if text == info.get("content", ""):
+            return
         # Szerző + Popup is kell, mert sok olvasó csak ezekkel jeleníti meg a megjegyzést
-        annot.set_info(content=text, title=tr("Korrektor"), subject=tr("Megjegyzés"))
+        annot.set_info(content=text,
+                       title=info.get("title") or tr("Korrektor"),
+                       subject=info.get("subject") or tr("Megjegyzés"))
+        if not text:  # a set_info az üres szöveget figyelmen kívül hagyja
+            self.doc.xref_set_key(annot.xref, "Contents", "()")
+        # a régi formázott szöveg elavult, egyes olvasók azt mutatnák az új helyett
+        self.doc.xref_set_key(annot.xref, "RC", "null")
         if annot.type[1] != "Text" and annot.popup_xref == 0:
             r = annot.rect
             annot.set_popup(pymupdf.Rect(r.x1, r.y0, r.x1 + 180, r.y0 + 90))
-        annot.update()
         self.dirty = True
 
     def _apply_bg_alpha(self, annot, alpha):
@@ -190,6 +267,11 @@ class Document:
         try:
             if self.dirty:
                 self.doc.saveIncr()
+                # PyMuPDF 2.x: ugyanazon a megnyitott példányon a következő inkrementális
+                # mentés csendben elveszti a változásokat, ezért újranyitjuk
+                self._pages.clear()
+                self.doc.close()
+                self.doc = pymupdf.open(self._work)
             shutil.copyfile(self._work, target)
         except Exception as e:  # nincs csendes teljes újraírás: az tördelést érinthet
             raise SaveError(tr("Mentés nem lehetséges: {e}", e=e)) from e

@@ -10,6 +10,25 @@ GitHub release notes, so write every entry the way it should read there.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-07
+
+### Added
+
+- **Comments sidebar** (<kbd>F9</kbd>): lists every comment and mark in the document, including the ones
+  that were already in the PDF you received, with author, marked text and replies. Click to jump to it,
+  double-click to open it.
+
+### Changed
+
+- Deleting a comment that is already saved in the file now asks for confirmation, and warns if replies
+  would be deleted with it.
+
+### Fixed
+
+- Editing someone else's comment no longer replaces its author.
+- Running from source with PyMuPDF 2.x, changes made after the first save were silently left out of later
+  saves. The app now also requires PyMuPDF 1.x.
+
 ## [1.0.0] - 2026-10-06
 
 First release.

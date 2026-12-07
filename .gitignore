@@ -6,3 +6,4 @@ dist/
 AppDir/
 appimagetool
 *.AppImage
+.pytest_cache/

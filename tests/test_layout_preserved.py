@@ -85,3 +85,49 @@ def test_background_alpha_keeps_text_opaque(pdf):
     assert 100 < c[0] < 160 and c[2] == 255  # áttetsző kék a fehér lapon
     d.save()
     assert abs(Document(str(pdf)).text_bg_alpha(pymupdf.open(pdf)[0].annots().__next__()) - 0.5) < 1e-6
+
+
+@pytest.fixture
+def reviewed(pdf):
+    """PDF, amiben más már hagyott megjegyzést és arra választ."""
+    d = pymupdf.open(pdf)
+    pg = d[0]
+    a = pg.add_strikeout_annot(pymupdf.Rect(pg.search_for("vilag")[0]))
+    a.set_info(content="törölni", title="Anna")
+    a.update()
+    r = pg.add_text_annot((300, 100), "rendben")
+    r.set_info(title="Bela")
+    r.set_irt_xref(a.xref)
+    r.update()
+    d.saveIncr()
+    d.close()
+    return pdf
+
+
+def test_existing_comments_are_listed(reviewed):
+    first, reply = sorted(Document(str(reviewed)).comments(), key=lambda c: c.reply_to)
+    assert (first.kind, first.author, first.text, first.quoted) == ("StrikeOut", "Anna", "törölni", "vilag,")
+    assert (reply.author, reply.text, reply.reply_to) == ("Bela", "rendben", first.xref)
+
+
+def test_existing_comments_survive_repeated_saves(reviewed):
+    old = reviewed.read_bytes()
+    d = Document(str(reviewed))
+    for i in range(3):
+        d.add_circle(0, pymupdf.Rect(10 + i * 50, 10, 40 + i * 50, 40), (1, 0, 0))
+        d.save()
+        assert len(d.comments()) == 3 + i
+        assert len(list(pymupdf.open(reviewed)[0].annots())) == 3 + i
+    assert reviewed.read_bytes()[:len(old)] == old
+
+
+def test_editing_keeps_original_author(reviewed):
+    d = Document(str(reviewed))
+    first = next(c for c in d.comments() if not c.reply_to)
+    assert d.reply_count(0, first.xref) == 1
+    d.set_note_text(d.annot(0, first.xref), first.text)
+    assert not d.dirty  # változatlan szöveg nem módosít
+    for text in ("javítva", ""):
+        d.set_note_text(d.annot(0, first.xref), text)
+        info = d.annot(0, first.xref).info
+        assert (info["title"], info["content"]) == ("Anna", text)
