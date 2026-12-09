@@ -57,6 +57,13 @@ class Document:
             self._pages[n] = self.doc[n]
         return self._pages[n]
 
+    def search(self, text):
+        """Minden találat az egész dokumentumban: [(oldalszám, PDF-téglalap)], kis/nagybetű-független."""
+        hits = []
+        for n in range(self.page_count):
+            hits += [(n, r) for r in self.doc[n].search_for(text)]
+        return hits
+
     def _track(self, pno, annot):
         self._undo.append((pno, annot.xref))
         self.dirty = True

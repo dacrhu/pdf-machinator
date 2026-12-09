@@ -1,7 +1,7 @@
 import pymupdf
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal
-from PySide6.QtGui import QColor, QImage, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView
+from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import QFrame, QGraphicsScene, QGraphicsView, QWidget
 
 from .i18n import tr
 
@@ -23,6 +23,8 @@ class Viewer(QGraphicsView):
         self._start = None
         self._rubber = None
         self._mark = None
+        self.hits = []        # a keresés találatai az aktuális oldalon (PDF-téglalapok)
+        self.hit_current = None
         self.setFrameShape(QFrame.Shape.NoFrame)
         t = self.scene().addText(tr("Nyiss meg egy PDF-et\n(Ctrl+O), vagy húzd ide a fájlt"))
         t.setDefaultTextColor(Qt.GlobalColor.gray)
@@ -43,6 +45,22 @@ class Viewer(QGraphicsView):
         self._rubber = self._mark = None
         self.scene().addPixmap(QPixmap.fromImage(img))
         self.scene().setSceneRect(QRectF(0, 0, pix.width, pix.height))
+        self._draw_hits()
+
+    def _scene_rect(self, rect):
+        r = rect * self.page.rotation_matrix * pymupdf.Matrix(self.zoom, self.zoom)
+        return QRectF(r.x0, r.y0, r.width, r.height)
+
+    def _draw_hits(self):
+        for h in self.hits:
+            cur = h is self.hit_current
+            fill = QColor(255, 140, 0, 110) if cur else QColor(255, 220, 0, 90)
+            pen = QPen(QColor("#1f6feb"), 2) if cur else QPen(Qt.PenStyle.NoPen)
+            self.scene().addRect(self._scene_rect(h), pen, fill)
+
+    def center_on_hit(self):
+        if self.hit_current is not None and self.page is not None:
+            self.centerOn(self._scene_rect(self.hit_current).center())
 
     def mark(self, rect):
         """Keretet rajzol a PDF-téglalap köré és a nézet közepére görgeti."""
@@ -113,3 +131,40 @@ class Viewer(QGraphicsView):
             self.drag_done.emit(pymupdf.Rect(a, b).normalize())
         else:
             self.clicked.emit(self.to_pdf(end))
+
+
+class HitStrip(QWidget):
+    """Keskeny sáv a nézet mellett: az egész dokumentumot ábrázolja, a találatok színes jelölők.
+    Kattintásra a legközelebbi találatra ugrik."""
+    picked = Signal(int)  # találat indexe
+
+    def __init__(self):
+        super().__init__()
+        self.setFixedWidth(14)
+        self.fracs = []      # találatonként 0..1: hol van a dokumentumban
+        self.current = -1
+        self.view = (0.0, 0.0)  # az éppen látott oldal sávja (0..1)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hide()
+
+    def set_data(self, fracs, current, view):
+        self.fracs, self.current, self.view = fracs, current, view
+        self.setVisible(bool(fracs))
+        self.update()
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        h = self.height()
+        p.fillRect(self.rect(), QColor(128, 128, 128, 30))
+        p.fillRect(0, int(self.view[0] * h), self.width(), max(2, int((self.view[1] - self.view[0]) * h)),
+                   QColor(128, 128, 128, 55))
+        for i, f in enumerate(self.fracs):
+            if i != self.current:
+                p.fillRect(2, min(h - 3, int(f * h)), self.width() - 4, 3, QColor("#f0a500"))
+        if 0 <= self.current < len(self.fracs):
+            p.fillRect(0, min(h - 4, int(self.fracs[self.current] * h)), self.width(), 4, QColor("#1f6feb"))
+
+    def mousePressEvent(self, e):
+        if self.fracs and e.button() == Qt.MouseButton.LeftButton:
+            f = e.position().y() / max(1, self.height())
+            self.picked.emit(min(range(len(self.fracs)), key=lambda i: abs(self.fracs[i] - f)))

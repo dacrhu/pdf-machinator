@@ -4,8 +4,8 @@ import sys
 from PySide6.QtCore import QEvent, QProcess, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QColor, QKeySequence
 from PySide6.QtWidgets import (
-    QColorDialog, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QLabel,
-    QMainWindow, QMessageBox, QPlainTextEdit, QSpinBox, QToolBar, QToolButton,
+    QApplication, QColorDialog, QDialog, QDialogButtonBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QSpinBox, QToolBar, QToolButton,
     QVBoxLayout, QWidget,
 )
 
@@ -14,7 +14,7 @@ from .document import Document, SaveError
 from . import LICENSE, REPO_URL, __version__, i18n
 from .i18n import tr
 from .sidebar import CommentsPanel
-from .viewer import Viewer
+from .viewer import HitStrip, Viewer
 
 TOOLS = {  # név: (felirat, alapszín, húzásos?, alakzat, gyorsgomb, súgó)
     "select": (tr("Kijelölés"), None, False, "rect", "V",
@@ -114,7 +114,24 @@ class MainWindow(QMainWindow):
         self.text_bg_alpha = 1.0
         self.hl_alpha = 1.0
         self.viewer = Viewer()
-        self.setCentralWidget(self.viewer)
+        self.hits = []      # [(oldalszám, téglalap)] a teljes dokumentumban
+        self.hit_i = -1
+        self.hit_fracs = []
+        self._find_timer = QTimer(self, singleShot=True, interval=250)
+        self._find_timer.timeout.connect(self.run_search)
+        central = QWidget()
+        lay = QVBoxLayout(central)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        row = QHBoxLayout()
+        row.setSpacing(0)
+        self.strip = HitStrip()
+        self.strip.picked.connect(self.goto_hit)
+        row.addWidget(self.viewer, 1)
+        row.addWidget(self.strip)
+        lay.addLayout(row, 1)
+        lay.addWidget(self._build_findbar())
+        self.setCentralWidget(central)
         self.viewer.clicked.connect(self.on_click)
         self.viewer.drag_done.connect(self.on_drag)
         self.viewer.zoom_changed.connect(self._zoom_changed)
@@ -165,6 +182,9 @@ class MainWindow(QMainWindow):
         self.a_zin = self._mk(tr("Nagyítás"), lambda: self.viewer.set_zoom(self.viewer.zoom * 1.2), K.ZoomIn, "zoom_in")
         self.a_zout = self._mk(tr("Kicsinyítés"), lambda: self.viewer.set_zoom(self.viewer.zoom / 1.2), K.ZoomOut, "zoom_out")
         self.a_fit = self._mk(tr("Szélességhez igazítás"), self.viewer.fit_width, "Ctrl+0", "fit")
+        self.a_find = self._mk(tr("Keresés…"), self.open_find, K.Find, "search", tr("Keresés a dokumentumban"))
+        self.a_find_next = self._mk(tr("Következő találat"), lambda: self.step_hit(1), K.FindNext)
+        self.a_find_prev = self._mk(tr("Előző találat"), lambda: self.step_hit(-1), K.FindPrevious)
         self.a_color = self._mk(tr("Szín…"), self.pick_color, tip=tr("Az eszköz színe"))
         self.a_bg = self._mk(tr("Háttér…"), self.pick_bg, tip=tr("Beírt szöveg háttere és áttetszősége"))
         self.a_nobg = self._mk(tr("Nincs háttér"), self.clear_bg)
@@ -191,6 +211,8 @@ class MainWindow(QMainWindow):
         m.addAction(self.a_quit)
         m = mb.addMenu(tr("&Szerkesztés"))
         m.addAction(self.a_undo)
+        m.addSeparator()
+        m.addActions([self.a_find, self.a_find_next, self.a_find_prev])
         m = mb.addMenu(tr("&Eszközök"))
         m.addActions(list(self.tool_actions.values()))
         m.addSeparator()
@@ -221,7 +243,7 @@ class MainWindow(QMainWindow):
         tb.setIconSize(icons_size())
         tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.addToolBar(tb)
-        tb.addActions([self.a_open, self.a_save, self.a_undo])
+        tb.addActions([self.a_open, self.a_save, self.a_undo, self.a_find])
         tb.addSeparator()
         tb.addActions(list(self.tool_actions.values()))
         tb.addSeparator()
@@ -289,7 +311,7 @@ class MainWindow(QMainWindow):
 
     def update_enabled(self):
         has = self.doc is not None
-        for a in (self.a_save, self.a_save_as, self.a_undo, self.a_prev, self.a_next, self.a_zin,
+        for a in (self.a_save, self.a_save_as, self.a_undo, self.a_find, self.a_find_next, self.a_find_prev, self.a_prev, self.a_next, self.a_zin,
                   self.a_zout, self.a_fit, self.a_color, self.a_bg, self.a_nobg, *self.tool_actions.values()):
             a.setEnabled(has)
         self.page_spin.setEnabled(has)
@@ -352,6 +374,9 @@ class MainWindow(QMainWindow):
         if self.doc:
             self.doc.close()
         self.doc, self.pno = d, 0
+        self.hits, self.hit_i, self.hit_fracs = [], -1, []
+        self.find_edit.clear()
+        self.findbar.hide()
         self.show_page()
         self.viewer.fit_width()
         self.update_enabled()
@@ -403,7 +428,10 @@ class MainWindow(QMainWindow):
 
     # ---- nézet
     def show_page(self):
+        self.viewer.hits = [r for p, r in self.hits if p == self.pno]
+        self.viewer.hit_current = self.hits[self.hit_i][1] if 0 <= self.hit_i < len(self.hits) and self.hits[self.hit_i][0] == self.pno else None
         self.viewer.show_page(self.doc.page(self.pno))
+        self._sync_strip()
         self.page_spin.blockSignals(True)
         self.page_spin.setMaximum(self.doc.page_count)
         self.page_spin.setSuffix(f" / {self.doc.page_count}")
@@ -419,6 +447,98 @@ class MainWindow(QMainWindow):
         if self.doc and 0 <= self.pno + d < self.doc.page_count:
             self.pno += d
             self.show_page()
+
+    # ---- keresés
+    def _build_findbar(self):
+        self.findbar = bar = QWidget()
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(8, 4, 8, 4)
+        self.find_edit = QLineEdit()
+        self.find_edit.setPlaceholderText(tr("Keresés a dokumentumban"))
+        self.find_edit.setClearButtonEnabled(True)
+        self.find_edit.textChanged.connect(lambda _: self._find_timer.start())
+        self.find_edit.returnPressed.connect(self._enter_pressed)
+        self.find_label = QLabel()
+        self.find_label.setMinimumWidth(110)
+        h.addWidget(self.find_edit, 1)
+        h.addWidget(self.find_label)
+        for text, slot, tip in (("▲", lambda: self.step_hit(-1), tr("Előző találat")),
+                                ("▼", lambda: self.step_hit(1), tr("Következő találat")),
+                                ("✕", self.close_find, tr("Keresősáv bezárása"))):
+            b = QToolButton()
+            b.setText(text)
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            h.addWidget(b)
+        bar.hide()
+        return bar
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key.Key_Escape and self.findbar.isVisible():
+            self.close_find()
+        else:
+            super().keyPressEvent(e)
+
+    def open_find(self):
+        if not self.doc:
+            return
+        self.findbar.show()
+        self.find_edit.setFocus()
+        self.find_edit.selectAll()
+
+    def close_find(self):
+        self.findbar.hide()
+        self.hits, self.hit_i, self.hit_fracs = [], -1, []
+        self.find_label.clear()
+        if self.doc:
+            self.show_page()
+
+    def _enter_pressed(self):
+        if self._find_timer.isActive():  # még nem futott le a keresés
+            self._find_timer.stop()
+            self.run_search()
+        else:
+            shift = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self.step_hit(-1 if shift else 1)
+
+    def run_search(self):
+        """Új keresés: az első találat az aktuális oldaltól (vagy az utáni első)."""
+        if not self.doc:
+            return
+        text = self.find_edit.text().strip()
+        self.hits = self.doc.search(text) if text else []
+        n = self.doc.page_count
+        self.hit_fracs = [(p + r.y0 / max(1.0, self.doc.page(p).rect.height)) / n for p, r in self.hits]
+        self.hit_i = next((i for i, (p, _) in enumerate(self.hits) if p >= self.pno), 0) if self.hits else -1
+        self._show_hit()
+
+    def step_hit(self, d):
+        if not self.hits:
+            if self.findbar.isVisible() and self.find_edit.text().strip():
+                self.run_search()
+            else:
+                self.open_find()
+            return
+        self.hit_i = (self.hit_i + d) % len(self.hits)
+        self._show_hit()
+
+    def goto_hit(self, i):
+        self.hit_i = i
+        self._show_hit()
+
+    def _sync_strip(self):
+        n = self.doc.page_count if self.doc else 1
+        self.strip.set_data(self.hit_fracs, self.hit_i, (self.pno / n, (self.pno + 1) / n))
+
+    def _show_hit(self):
+        if not self.hits:
+            self.find_label.setText(tr("Nincs találat") if self.find_edit.text().strip() else "")
+            self.show_page()
+            return
+        self.find_label.setText(tr("{i} / {n} találat", i=self.hit_i + 1, n=len(self.hits)))
+        self.pno = self.hits[self.hit_i][0]
+        self.show_page()
+        self.viewer.center_on_hit()
 
     # ---- eszközök
     def set_tool(self, k):

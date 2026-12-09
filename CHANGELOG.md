@@ -10,6 +10,11 @@ GitHub release notes, so write every entry the way it should read there.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-09
+
+### Added
+- **Find in document** (<kbd>Ctrl</kbd>+<kbd>F</kbd>): search a word or phrase across all pages, with every match highlighted. <kbd>Enter</kbd> / <kbd>F3</kbd> jumps to the next match, <kbd>Shift</kbd>+<kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>F3</kbd> to the previous one, <kbd>Esc</kbd> closes the bar. A thin marker strip beside the page shows where the matches are in the whole document; click it to jump there.
+
 ## [1.1.0] - 2026-12-07
 
 ### Added
